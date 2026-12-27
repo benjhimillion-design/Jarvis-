@@ -1,0 +1,211 @@
+# Jarvis Android (versão inicial). Baseado no Jarvis de Mateus Maia Miranda, licença MIT.
+name: Gerar APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Criar projeto
+        run: |
+          mkdir -p app/src/main/java/app/jarvis
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include(":app")
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3"
+              id("org.jetbrains.kotlin.android") version "2.0.21"
+          }
+          android {
+              namespace = "app.jarvis"
+              compileSdk = 35
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "0.1" }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+            </queries>
+            <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/app/jarvis/MainActivity.kt <<'EOF'
+          package app.jarvis
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.speech.*
+          import android.speech.tts.TextToSpeech
+          import android.view.Gravity
+          import android.widget.*
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Date
+          import java.util.Locale
+          import kotlin.concurrent.thread
+
+          class MainActivity : Activity() {
+              private lateinit var status: TextView
+              private lateinit var tts: TextToSpeech
+              private var ouvido: SpeechRecognizer? = null
+              private var historico = JSONArray()
+              private val prefs by lazy { getSharedPreferences("jarvis", MODE_PRIVATE) }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val chave = EditText(this).apply { hint = "Cole sua chave do Google AI Studio"; inputType = 129; setText(prefs.getString("chave", "")) }
+                  status = TextView(this).apply { textSize = 20f; gravity = Gravity.CENTER; text = "Toque para falar"; setPadding(0, 40, 0, 40) }
+                  val falar = Button(this).apply { text = "🎙 Falar"; textSize = 24f }
+                  falar.setOnClickListener {
+                      prefs.edit().putString("chave", chave.text.toString().trim()).apply()
+                      ouvir()
+                  }
+                  setContentView(ScrollView(this).apply {
+                      addView(LinearLayout(this@MainActivity).apply {
+                          orientation = LinearLayout.VERTICAL; setPadding(40, 120, 40, 120)
+                          addView(chave); addView(status); addView(falar)
+                      })
+                  })
+                  tts = TextToSpeech(this) { tts.language = Locale("pt", "BR") }
+                  requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+              }
+
+              private fun ouvir() {
+                  tts.stop()
+                  ouvido?.destroy()
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) { status.text = "Instale ou ative o app Google para reconhecer voz."; return }
+                  ouvido = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                      setRecognitionListener(object : RecognitionListener {
+                          override fun onResults(r: Bundle) {
+                              r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { perguntar(it) }
+                          }
+                          override fun onError(e: Int) { status.text = "Não ouvi (erro $e). Toque de novo." }
+                          override fun onReadyForSpeech(p: Bundle?) { status.text = "Ouvindo..." }
+                          override fun onBeginningOfSpeech() {}
+                          override fun onRmsChanged(v: Float) {}
+                          override fun onBufferReceived(x: ByteArray?) {}
+                          override fun onEndOfSpeech() {}
+                          override fun onPartialResults(p: Bundle?) {}
+                          override fun onEvent(t: Int, p: Bundle?) {}
+                      })
+                      startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                          .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                          .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR"))
+                  }
+              }
+
+              private fun perguntar(texto: String) {
+                  status.text = "Você: $texto\n\nPensando..."
+                  if (historico.length() > 30) historico = JSONArray()
+                  historico.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", texto))))
+                  thread {
+                      val resposta = try { conversar() } catch (e: Exception) { historico = JSONArray(); "Deu erro: ${e.message}" }
+                      runOnUiThread {
+                          status.text = "Você: $texto\n\nJarvis: $resposta"
+                          tts.speak(resposta, TextToSpeech.QUEUE_FLUSH, null, "r")
+                      }
+                  }
+              }
+
+              private fun ferramenta(nome: String, desc: String, arg: String?): JSONObject {
+                  val f = JSONObject().put("name", nome).put("description", desc)
+                  if (arg != null) f.put("parameters", JSONObject().put("type", "OBJECT")
+                      .put("properties", JSONObject().put(arg, JSONObject().put("type", "STRING")))
+                      .put("required", JSONArray().put(arg)))
+                  return f
+              }
+
+              private fun conversar(): String {
+                  val ferramentas = JSONArray()
+                      .put(ferramenta("data_hora", "Data e hora atuais", null))
+                      .put(ferramenta("abrir_app", "Abre um aplicativo instalado", "nome"))
+                      .put(ferramenta("abrir_site", "Abre um site", "url"))
+                      .put(ferramenta("pesquisar", "Pesquisa no Google pelo navegador", "termo"))
+                      .put(ferramenta("anotar", "Salva uma anotação", "texto"))
+                      .put(ferramenta("ler_anotacoes", "Lê as anotações salvas", null))
+                  repeat(4) {
+                      val corpo = JSONObject()
+                          .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
+                              "Você é o Jarvis, assistente educado como um mordomo. Responda em português do Brasil, curto, sem markdown."))))
+                          .put("contents", historico)
+                          .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", ferramentas)))
+                      val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection() as HttpURLConnection
+                      c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
+                      c.setRequestProperty("Content-Type", "application/json")
+                      c.setRequestProperty("x-goog-api-key", prefs.getString("chave", ""))
+                      c.outputStream.use { it.write(corpo.toString().toByteArray()) }
+                      if (c.responseCode != 200) throw Exception("Google respondeu ${c.responseCode}. Confira a chave e o limite gratuito.")
+                      val conteudo = JSONObject(c.inputStream.bufferedReader().readText())
+                          .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                      historico.put(conteudo)
+                      val partes = conteudo.getJSONArray("parts")
+                      val retornos = JSONArray()
+                      var fala = ""
+                      for (i in 0 until partes.length()) {
+                          val p = partes.getJSONObject(i)
+                          val f = p.optJSONObject("functionCall")
+                          if (f == null) { if (!p.optBoolean("thought")) fala += p.optString("text"); continue }
+                          val r = JSONObject().put("name", f.getString("name"))
+                              .put("response", JSONObject().put("resultado", executar(f.getString("name"), f.optJSONObject("args") ?: JSONObject())))
+                          if (f.has("id")) r.put("id", f.getString("id"))
+                          retornos.put(JSONObject().put("functionResponse", r))
+                      }
+                      if (retornos.length() == 0) return fala
+                      historico.put(JSONObject().put("role", "user").put("parts", retornos))
+                  }
+                  historico = JSONArray()
+                  return "Não consegui concluir."
+              }
+
+              private fun abrir(i: Intent): String {
+                  runOnUiThread { try { startActivity(i) } catch (e: Exception) { Toast.makeText(this, "Não consegui abrir", 1).show() } }
+                  return "pedido de abertura enviado"
+              }
+
+              private fun executar(nome: String, a: JSONObject): String = when (nome) {
+                  "data_hora" -> Date().toString()
+                  "abrir_site" -> {
+                      val u = a.optString("url")
+                      abrir(Intent(Intent.ACTION_VIEW, Uri.parse(if (u.startsWith("http://") || u.startsWith("https://")) u else "https://$u")))
+                  }
+                  "pesquisar" -> abrir(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(a.optString("termo")))))
+                  "abrir_app" -> {
+                      val pm = packageManager
+                      val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                      val achado = apps.firstOrNull { it.loadLabel(pm).toString().contains(a.optString("nome"), true) }
+                      val i = achado?.let { pm.getLaunchIntentForPackage(it.activityInfo.packageName) }
+                      if (i == null) "aplicativo não encontrado" else abrir(i)
+                  }
+                  "anotar" -> { prefs.edit().putString("notas", prefs.getString("notas", "") + a.optString("texto") + "\n").apply(); "anotado" }
+                  "ler_anotacoes" -> prefs.getString("notas", "")!!.ifEmpty { "nenhuma anotação" }
+                  else -> "ferramenta desconhecida"
+              }
+
+              override fun onDestroy() { ouvido?.destroy(); tts.shutdown(); super.onDestroy() }
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: jarvis-apk, path: app/build/outputs/apk/debug/app-debug.apk }
