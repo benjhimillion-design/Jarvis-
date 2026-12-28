@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 4; versionName = "0.4" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 5; versionName = "0.5" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -48,6 +48,9 @@ jobs:
           import android.Manifest
           import android.app.Activity
           import android.content.Intent
+          import android.graphics.Canvas
+          import android.graphics.Paint
+          import android.view.View
           import android.net.Uri
           import android.os.Bundle
           import android.speech.*
@@ -71,20 +74,49 @@ jobs:
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
-                  val chave = EditText(this).apply { hint = "Cole sua chave do Google AI Studio"; inputType = 129; setText(prefs.getString("chave", "")) }
-                  status = TextView(this).apply { textSize = 20f; gravity = Gravity.CENTER; text = "Toque para falar"; setPadding(0, 40, 0, 40) }
-                  val falar = Button(this).apply { text = "🎙 Falar"; textSize = 24f }
+                  val teal = 0xFF5EC8C0.toInt()
+                  val fundo = 0xFF030B0C.toInt()
+                  window.statusBarColor = fundo; window.navigationBarColor = fundo
+                  val chave = EditText(this).apply {
+                      hint = "Cole sua chave do Google AI Studio"; inputType = 129
+                      setText(prefs.getString("chave", "")); setTextColor(-1); setHintTextColor(teal)
+                      visibility = if (text.isEmpty()) View.VISIBLE else View.GONE
+                  }
+                  val titulo = TextView(this).apply { text = "J A R V I S  |  GALÁXIA NEURAL"; setTextColor(teal) }
+                  val engrenagem = TextView(this).apply { text = "⚙"; textSize = 28f; setTextColor(teal); setPadding(30, 0, 0, 0) }
+                  engrenagem.setOnClickListener { chave.visibility = if (chave.visibility == View.GONE) View.VISIBLE else View.GONE }
+                  val estado = TextView(this).apply { textSize = 13f; gravity = Gravity.CENTER; setTextColor(teal) }
+                  status = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; text = "Toque para falar"; setTextColor(-1) }
+                  tts = TextToSpeech(this) { tts.language = Locale("pt", "BR") }
+                  val galaxia = Galaxia(this) {
+                      val e = when {
+                          tts.isSpeaking -> 3
+                          status.text.startsWith("Ouvindo") -> 1
+                          status.text.contains("Pensando") -> 2
+                          else -> 0
+                      }
+                      val nome = "● " + listOf("EM ESPERA", "OUVINDO", "PENSANDO", "FALANDO")[e]
+                      if (estado.text.toString() != nome) estado.text = nome
+                      e
+                  }
+                  val falar = Button(this).apply { text = "🎙 Falar"; textSize = 22f; setTextColor(teal); setBackgroundColor(0xFF0B2224.toInt()) }
                   falar.setOnClickListener {
                       prefs.edit().putString("chave", chave.text.toString().trim()).apply()
+                      chave.visibility = View.GONE
                       ouvir()
                   }
-                  setContentView(ScrollView(this).apply {
-                      addView(LinearLayout(this@MainActivity).apply {
-                          orientation = LinearLayout.VERTICAL; setPadding(40, 120, 40, 120)
-                          addView(chave); addView(status); addView(falar)
-                      })
+                  val topo = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER_VERTICAL
+                      addView(titulo, LinearLayout.LayoutParams(0, -2, 1f)); addView(engrenagem)
+                  }
+                  val legenda = ScrollView(this).apply { addView(status) }
+                  setContentView(LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL; setBackgroundColor(fundo); setPadding(40, 90, 40, 60)
+                      addView(topo); addView(chave); addView(estado)
+                      addView(galaxia, LinearLayout.LayoutParams(-1, 0, 3f))
+                      addView(legenda, LinearLayout.LayoutParams(-1, 0, 1f))
+                      addView(falar)
                   })
-                  tts = TextToSpeech(this) { tts.language = Locale("pt", "BR") }
                   requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
               }
 
@@ -225,6 +257,33 @@ jobs:
               }
 
               override fun onDestroy() { ouvido?.destroy(); tts.shutdown(); super.onDestroy() }
+          }
+
+          class Galaxia(c: android.content.Context, private val estado: () -> Int) : View(c) {
+              private val tinta = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val sorte = java.util.Random(7)
+              private val pontos = List(700) { i ->
+                  val d = 0.08f + 0.92f * sorte.nextFloat()
+                  floatArrayOf(d, (i % 3) * 2.094f + d * 4.5f + sorte.nextGaussian().toFloat() * 0.18f, 2f + sorte.nextFloat() * 3f)
+              }
+              private var giro = 0f
+              private var tempo = 0f
+
+              override fun onDraw(tela: Canvas) {
+                  val e = estado()
+                  tempo += 0.12f
+                  giro += floatArrayOf(0.003f, 0.008f, 0.025f, 0.01f)[e]
+                  val pulso = if (e == 3) 1f + 0.09f * kotlin.math.sin(tempo * 2) else 1f
+                  val raio = minOf(width, height * 2) * 0.47f * pulso
+                  for (p in pontos) {
+                      val a = p[1] + giro
+                      tinta.color = if (p[2] > 4f) 0xFFD8FFFA.toInt() else 0xFF3FA69E.toInt()
+                      tinta.alpha = (255 - p[0] * 140).toInt()
+                      tela.drawCircle(width / 2 + kotlin.math.cos(a) * p[0] * raio,
+                          height / 2 + kotlin.math.sin(a) * p[0] * raio * 0.5f, p[2], tinta)
+                  }
+                  postInvalidateOnAnimation()
+              }
           }
           EOF
       - uses: actions/setup-java@v4
