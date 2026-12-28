@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 11; versionName = "2.0" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 12; versionName = "2.1" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -285,6 +285,7 @@ jobs:
                       .put(ferramenta("musica", "Controla a música: tocar_pausar, proxima ou anterior", "acao"))
                       .put(ferramenta("email", "Deixa um e-mail pronto para o usuário revisar; para pode ser vazio", "para,assunto,texto"))
                       .put(ferramenta("ler_pagina", "Lê o texto de uma página da internet", "url"))
+                      .put(ferramenta("spotify", "Toca no Spotify uma música, artista ou playlist pelo nome", "busca"))
                       .put(ferramenta("data_hora", "Data e hora atuais", null))
                       .put(ferramenta("abrir_app", "Abre um aplicativo instalado", "nome"))
                       .put(ferramenta("abrir_site", "Abre um site", "url"))
@@ -416,6 +417,20 @@ jobs:
                       "?subject=" + Uri.encode(a.optString("assunto")) + "&body=" + Uri.encode(a.optString("texto")))))
                   "ler_pagina" -> lerPagina(a.optString("url"))
                   "clima" -> clima(a.optString("cidade"))
+                  "spotify" -> {
+                      val busca = a.optString("busca")
+                      val tocar = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+                          .setPackage("com.spotify.music").putExtra(android.app.SearchManager.QUERY, busca)
+                      val procurar = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(busca)))
+                      runOnUiThread {
+                          try { startActivity(tocar) } catch (e: Exception) {
+                              try { startActivity(procurar) } catch (x: Exception) {
+                                  Toast.makeText(this, "Spotify não está instalado", 1).show()
+                              }
+                          }
+                      }
+                      "pedido enviado ao Spotify; não dá para confirmar se começou a tocar"
+                  }
                   "data_hora" -> Date().toString()
                   "abrir_site" -> {
                       val u = a.optString("url")
