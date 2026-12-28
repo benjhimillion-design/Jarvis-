@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "0.8" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 9; versionName = "0.9" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -72,6 +72,9 @@ jobs:
           class MainActivity : Activity() {
               private var volume = 0f
               private var repetiu = false
+              private var conversando = false
+              private var silencios = 0
+              private lateinit var falar: Button
               private lateinit var status: TextView
               private lateinit var tts: TextToSpeech
               private var ouvido: SpeechRecognizer? = null
@@ -92,8 +95,16 @@ jobs:
                   val engrenagem = TextView(this).apply { text = "⚙"; textSize = 28f; setTextColor(teal); setPadding(30, 0, 0, 0) }
                   engrenagem.setOnClickListener { chave.visibility = if (chave.visibility == View.GONE) View.VISIBLE else View.GONE }
                   val estado = TextView(this).apply { textSize = 13f; gravity = Gravity.CENTER; setTextColor(teal) }
-                  status = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; text = "Toque para falar"; setTextColor(-1) }
+                  status = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; text = "Toque para conversar"; setTextColor(-1) }
                   tts = TextToSpeech(this) { tts.language = Locale("pt", "BR") }
+                  tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                      override fun onStart(id: String?) {}
+                      @Deprecated("Deprecated in Java")
+                      override fun onError(id: String?) {}
+                      override fun onDone(id: String?) {
+                          runOnUiThread { status.postDelayed({ if (conversando) ouvir() }, 400) }
+                      }
+                  })
                   val galaxia = Galaxia(this, { volume }) {
                       val e = when {
                           tts.isSpeaking -> 3
@@ -105,11 +116,12 @@ jobs:
                       if (estado.text.toString() != nome) estado.text = nome
                       e
                   }
-                  val falar = Button(this).apply { text = "🎙 Falar"; textSize = 22f; setTextColor(teal); setBackgroundColor(0xFF0B2224.toInt()) }
+                  falar = Button(this).apply { text = "🎙 Conversar"; textSize = 22f; setTextColor(teal); setBackgroundColor(0xFF0B2224.toInt()) }
                   falar.setOnClickListener {
                       prefs.edit().putString("chave", chave.text.toString().trim()).apply()
                       chave.visibility = View.GONE
-                      ouvir()
+                      if (conversando) { parar(); tts.stop(); status.text = "Toque para conversar" }
+                      else { conversando = true; silencios = 0; falar.text = "⏹ Parar"; ouvir() }
                   }
                   val topo = LinearLayout(this).apply {
                       gravity = Gravity.CENTER_VERTICAL
@@ -126,6 +138,14 @@ jobs:
                   requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
               }
 
+              private fun parar() {
+                  conversando = false
+                  falar.text = "🎙 Conversar"
+                  ouvido?.cancel()
+              }
+
+              override fun onPause() { parar(); super.onPause() }
+
               private fun ouvir() {
                   tts.stop()
                   ouvido?.cancel()
@@ -133,13 +153,14 @@ jobs:
                   if (ouvido == null) ouvido = SpeechRecognizer.createSpeechRecognizer(this).apply {
                       setRecognitionListener(object : RecognitionListener {
                           override fun onResults(r: Bundle) {
-                              repetiu = false
+                              repetiu = false; silencios = 0
                               r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { perguntar(it) }
                           }
                           override fun onError(e: Int) {
                               ouvido?.destroy(); ouvido = null
-                              if (e == 11 && !repetiu) { repetiu = true; status.postDelayed({ ouvir() }, 600) }
-                              else { repetiu = false; status.text = "Não ouvi (erro $e). Toque de novo." }
+                              if (e == 11 && !repetiu) { repetiu = true; status.postDelayed({ if (conversando) ouvir() }, 600) }
+                              else if ((e == 6 || e == 7) && conversando && ++silencios < 3) { repetiu = false; status.postDelayed({ if (conversando) ouvir() }, 400) }
+                              else { repetiu = false; parar(); status.text = if (e == 6 || e == 7) "Toque para conversar" else "Não ouvi (erro $e). Toque de novo." }
                           }
                           override fun onReadyForSpeech(p: Bundle?) { status.text = "Ouvindo..." }
                           override fun onBeginningOfSpeech() {}
@@ -245,9 +266,8 @@ jobs:
               private fun pedir(corpo: String): JSONObject {
               var falha = ""
               val modelos = listOf("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash")
-              for ((n, modelo) in modelos.withIndex()) {
-                  runOnUiThread { status.text = "Pensando... (tentativa ${n + 1} de 3)" }
-                  var c: HttpURLConnection? = null
+              for (modelo in modelos) {
+                                    var c: HttpURLConnection? = null
                   try {
                       c = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelo:generateContent").openConnection() as HttpURLConnection
                       c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 20000; c.readTimeout = 25000
