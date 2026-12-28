@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "0.1" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 2; versionName = "0.2" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -147,15 +147,8 @@ jobs:
                               "Você é o Jarvis, assistente educado como um mordomo. Responda em português do Brasil, curto, sem markdown."))))
                           .put("contents", historico)
                           .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", ferramentas)))
-                      val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection() as HttpURLConnection
-                      c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
-                      c.setRequestProperty("Content-Type", "application/json")
-                      c.setRequestProperty("x-goog-api-key", prefs.getString("chave", ""))
-                      c.outputStream.use { it.write(corpo.toString().toByteArray()) }
-                      if (c.responseCode != 200) throw Exception("Google respondeu ${c.responseCode}. Confira a chave e o limite gratuito.")
-                      val conteudo = JSONObject(c.inputStream.bufferedReader().readText())
-                          .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
-                      historico.put(conteudo)
+                      val conteudo = pedir(corpo.toString())
+                  historico.put(conteudo)
                       val partes = conteudo.getJSONArray("parts")
                       val retornos = JSONArray()
                       var fala = ""
@@ -175,7 +168,32 @@ jobs:
                   return "Não consegui concluir."
               }
 
-              private fun abrir(i: Intent): String {
+              private fun pedir(corpo: String): JSONObject {
+              var falha = ""
+              val modelos = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite")
+              for ((n, modelo) in modelos.withIndex()) {
+                  runOnUiThread { status.text = "Pensando... (tentativa ${n + 1} de 3)" }
+                  var c: HttpURLConnection? = null
+                  try {
+                      c = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelo:generateContent").openConnection() as HttpURLConnection
+                      c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 20000; c.readTimeout = 60000
+                      c.setRequestProperty("Connection", "close")
+                      c.setRequestProperty("Content-Type", "application/json")
+                      c.setRequestProperty("x-goog-api-key", prefs.getString("chave", ""))
+                      c.outputStream.use { it.write(corpo.toByteArray()) }
+                      val codigo = c.responseCode
+                      if (codigo == 200) return JSONObject(c.inputStream.bufferedReader().readText())
+                          .getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                      falha = "Google respondeu $codigo: " + (c.errorStream?.bufferedReader()?.readText()?.take(300) ?: "")
+                  } catch (e: java.io.IOException) {
+                      falha = "${e.javaClass.simpleName}: ${e.message}"
+                  } finally { c?.disconnect() }
+                  Thread.sleep(2000)
+              }
+              throw Exception(falha)
+          }
+
+          private fun abrir(i: Intent): String {
                   runOnUiThread { try { startActivity(i) } catch (e: Exception) { Toast.makeText(this, "Não consegui abrir", 1).show() } }
                   return "pedido de abertura enviado"
               }
