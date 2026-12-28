@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 2; versionName = "0.2" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 3; versionName = "0.3" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -144,8 +144,9 @@ jobs:
                   repeat(4) {
                       val corpo = JSONObject()
                           .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
-                              "Você é o Jarvis, assistente educado como um mordomo. Responda em português do Brasil, curto, sem markdown."))))
+                              "Você é o Jarvis, assistente educado como um mordomo. Responda em português do Brasil, curto, sem markdown. Data e hora atuais do celular: " + Date().toString()))))
                           .put("contents", historico)
+                          .put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "low")))
                           .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", ferramentas)))
                       val conteudo = pedir(corpo.toString())
                   historico.put(conteudo)
@@ -170,13 +171,13 @@ jobs:
 
               private fun pedir(corpo: String): JSONObject {
               var falha = ""
-              val modelos = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite")
+              val modelos = listOf("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash")
               for ((n, modelo) in modelos.withIndex()) {
                   runOnUiThread { status.text = "Pensando... (tentativa ${n + 1} de 3)" }
                   var c: HttpURLConnection? = null
                   try {
                       c = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelo:generateContent").openConnection() as HttpURLConnection
-                      c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 20000; c.readTimeout = 60000
+                      c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 20000; c.readTimeout = 25000
                       c.setRequestProperty("Connection", "close")
                       c.setRequestProperty("Content-Type", "application/json")
                       c.setRequestProperty("x-goog-api-key", prefs.getString("chave", ""))
