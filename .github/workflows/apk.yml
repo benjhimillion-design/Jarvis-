@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 3; versionName = "0.3" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 4; versionName = "0.4" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -113,6 +113,12 @@ jobs:
               }
 
               private fun perguntar(texto: String) {
+                  if (Regex("(jarvis,? )?(que horas são|que horas sao|que hora é|me diga as horas)( agora)?( jarvis)?\\??", RegexOption.IGNORE_CASE).matches(texto.trim())) {
+                      val r = "São " + java.text.SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date()) + ", senhor."
+                      status.text = "Você: $texto\n\nJarvis: $r"
+                      tts.speak(r, TextToSpeech.QUEUE_FLUSH, null, "r")
+                      return
+                  }
                   status.text = "Você: $texto\n\nPensando..."
                   if (historico.length() > 30) historico = JSONArray()
                   historico.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", texto))))
