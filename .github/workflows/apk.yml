@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 16; versionName = "3.2"; ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 17; versionName = "3.3"; ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -104,6 +104,12 @@ jobs:
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
+                  val anterior = Thread.getDefaultUncaughtExceptionHandler()
+                  val registro = applicationContext.getSharedPreferences("jarvis", MODE_PRIVATE)
+                  Thread.setDefaultUncaughtExceptionHandler { t, e ->
+                      registro.edit().putString("erro", android.util.Log.getStackTraceString(e).take(1500)).commit()
+                      anterior?.uncaughtException(t, e)
+                  }
                   val teal = 0xFF5EC8C0.toInt()
                   val fundo = 0xFF030B0C.toInt()
                   window.statusBarColor = fundo; window.navigationBarColor = fundo
@@ -181,6 +187,11 @@ jobs:
                       else arrayOf(Manifest.permission.RECORD_AUDIO), 1)
                   if (android.os.Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
                   vigiar()
+                  val erro = prefs.getString("erro", "") ?: ""
+                  if (erro.isNotEmpty() && this !is Chamado) {
+                      status.text = "O app fechou por este erro:\n$erro"
+                      prefs.edit().remove("erro").apply()
+                  }
               }
 
               companion object { @Volatile var visivel = false }
