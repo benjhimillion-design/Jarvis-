@@ -21,24 +21,29 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 13; versionName = "2.2" }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 14; versionName = "3.0"; ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
-          dependencies { implementation("com.squareup.okhttp3:okhttp:4.12.0") }
+          dependencies { implementation("com.squareup.okhttp3:okhttp:4.12.0"); implementation("com.alphacephei:vosk-android:0.3.47"); implementation("net.java.dev.jna:jna:5.13.0@aar") }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <queries>
               <intent><action android:name="android.speech.RecognitionService"/></intent>
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
             </queries>
             <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
-              <activity android:name=".MainActivity" android:exported="true">
+              <service android:name=".Escuta" android:foregroundServiceType="microphone" android:exported="false"/>
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
             </application>
@@ -153,9 +158,63 @@ jobs:
                       addView(galaxia, LinearLayout.LayoutParams(-1, 0, 3f))
                       addView(legenda, LinearLayout.LayoutParams(-1, 0, 1f))
                       addView(falar); addView(vivo)
+                      addView(Button(this@MainActivity).apply {
+                          text = "👂 Ligar/desligar chamado"; setTextColor(teal); setBackgroundColor(0xFF0B2224.toInt())
+                          setOnClickListener { alternarEscuta() }
+                      })
                   })
-                  requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                  requestPermissions(if (android.os.Build.VERSION.SDK_INT >= 33)
+                      arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+                      else arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                  if (android.os.Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+                  vigiar()
               }
+
+              companion object { @Volatile var visivel = false }
+              private var ultima = 0L
+              private var chamadoPendente = false
+
+              private fun alternarEscuta() {
+                  val servico = Intent(this, Escuta::class.java)
+                  if (Escuta.ligada) { stopService(servico); Escuta.ligada = false; status.text = "Chamado desligado." }
+                  else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                  else if (!android.provider.Settings.canDrawOverlays(this)) {
+                      status.text = "Permita o Jarvis aparecer sobre outros apps, volte e toque de novo."
+                      startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  } else { startForegroundService(servico); status.text = "Chamado ligado. Saia do app e diga: Jarvis." }
+              }
+
+              // encerra o ao vivo após 20 s de silêncio, para poupar a cota e voltar a escutar
+              private fun vigiar() {
+                  status.postDelayed({
+                      val agora = System.currentTimeMillis()
+                      if (sessao?.falando == true) ultima = agora
+                      if (sessao != null && agora - ultima > 20000) {
+                          parar(); status.text = "Até logo, senhor."
+                          if (Escuta.ligada) moveTaskToBack(true)
+                      }
+                      vigiar()
+                  }, 2000)
+              }
+
+              override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i) }
+
+              override fun onResume() {
+                  super.onResume()
+                  visivel = true; Escuta.appAberto = true
+                  if (intent.getBooleanExtra("chamado", false)) {
+                      intent.removeExtra("chamado")
+                      val k = prefs.getString("chave", "") ?: ""
+                      if (k.isNotEmpty() && sessao == null) {
+                          parar(); tts.stop(); chamadoPendente = true
+                          status.text = "Sim, senhor?"
+                          status.postDelayed({ if (chamadoPendente && visivel) iniciarAoVivo(k) }, 500)
+                      }
+                  }
+              }
+
+              override fun onStop() { visivel = false; chamadoPendente = false; Escuta.appAberto = false; super.onStop() }
 
               private fun iniciarAoVivo(k: String) {
                   val instrucao = "Você é o Jarvis, assistente educado como um mordomo. Fale português do Brasil, respostas curtas. " +
@@ -163,9 +222,11 @@ jobs:
                       ". Cidade do usuário: " + prefs.getString("cidade", "desconhecida, pergunte")
                   var nova: AoVivo? = null
                   nova = AoVivo(k, instrucao, listaFerramentas(), { n, a -> executar(n, a) },
-                      { t -> runOnUiThread { if (sessao === nova) status.text = t } },
+                      { t -> runOnUiThread { if (sessao === nova) { ultima = System.currentTimeMillis(); status.text = t } } },
                       { t -> runOnUiThread { if (sessao === nova) { parar(); status.text = t } } })
                   sessao = nova
+                  ultima = System.currentTimeMillis()
+                  chamadoPendente = false
                   vivo.text = "⏹ Parar ao vivo"
                   status.text = "Conectando..."
                   window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -645,6 +706,101 @@ jobs:
               }
           }
           EOF
+          cat > app/src/main/java/app/jarvis/Escuta.kt <<'EOF'
+          package app.jarvis
+
+          import android.annotation.SuppressLint
+          import android.app.*
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.media.*
+          import android.os.Build
+          import android.os.IBinder
+          import org.json.JSONObject
+          import org.vosk.Model
+          import org.vosk.Recognizer
+          import org.vosk.android.StorageService
+
+          class Escuta : Service() {
+              companion object {
+                  @Volatile var appAberto = false
+                  @Volatile var ligada = false
+              }
+              private var modelo: Model? = null
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              private fun aviso(texto: String): Notification {
+                  val gerente = getSystemService(NotificationManager::class.java)
+                  gerente.createNotificationChannel(NotificationChannel("escuta", "Escuta do Jarvis", NotificationManager.IMPORTANCE_LOW))
+                  val pausar = PendingIntent.getService(this, 1, Intent(this, Escuta::class.java).setAction("pausar"), PendingIntent.FLAG_IMMUTABLE)
+                  return Notification.Builder(this, "escuta").setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentTitle("Jarvis escutando").setContentText(texto).setOnlyAlertOnce(true)
+                      .addAction(Notification.Action.Builder(null, "Pausar", pausar).build()).build()
+              }
+
+              private fun avisar(texto: String) = getSystemService(NotificationManager::class.java).notify(1, aviso(texto))
+
+              override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+                  if (i == null || i.action == "pausar") { ligada = false; stopSelf(); return START_NOT_STICKY }
+                  if (ligada) return START_NOT_STICKY
+                  try {
+                      if (Build.VERSION.SDK_INT >= 30) startForeground(1, aviso("Preparando..."), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                      else startForeground(1, aviso("Preparando..."))
+                  } catch (e: Exception) { stopSelf(); return START_NOT_STICKY }
+                  ligada = true
+                  StorageService.unpack(this, "model-pt", "model",
+                      { m -> modelo = m; Thread { escutar(m) }.start() },
+                      { e -> avisar("Erro no modelo de voz: ${e.message}") })
+                  return START_NOT_STICKY
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun escutar(m: Model) {
+                  val chamado = Regex("\\b(jarvis|jarvi|jarves|jarvas|jarbas|djarvis|já vis|jair vis)\\b")
+                  val rec = Recognizer(m, 16000f)
+                  val bloco = ShortArray(1600)
+                  var mic: AudioRecord? = null
+                  try {
+                      while (ligada) {
+                          if (appAberto) { mic?.release(); mic = null; Thread.sleep(300); continue }
+                          if (mic == null) {
+                              mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+                                  AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
+                              mic.startRecording()
+                              rec.reset()
+                          }
+                          val n = mic.read(bloco, 0, bloco.size)
+                          if (n <= 0) { mic.release(); mic = null; Thread.sleep(1000); continue }
+                          val fim = rec.acceptWaveForm(bloco, n)
+                          val texto = JSONObject(if (fim) rec.result else rec.partialResult).optString(if (fim) "text" else "partial")
+                          if (fim && texto.isNotEmpty()) avisar("Último som entendido: $texto")
+                          if (chamado.containsMatchIn(texto) && !appAberto) {
+                              mic.release(); mic = null
+                              appAberto = true
+                              startActivity(Intent(this, MainActivity::class.java).putExtra("chamado", true)
+                                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                              Thread.sleep(4000)
+                              // se a tela não abriu, volta a escutar
+                              if (!MainActivity.visivel) appAberto = false
+                          }
+                      }
+                  } catch (e: Exception) {
+                      ligada = false
+                      avisar("A escuta parou: ${e.message}. Abra o Jarvis.")
+                  } finally { mic?.release(); rec.close() }
+              }
+
+              override fun onDestroy() { ligada = false; super.onDestroy() }
+          }
+          EOF
+      - name: Baixar modelo de voz
+        run: |
+          curl -fL --retry 3 -o modelo.zip https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip
+          mkdir -p app/src/main/assets
+          unzip -q modelo.zip -d app/src/main/assets
+          mv app/src/main/assets/vosk-model-small-pt-0.3 app/src/main/assets/model-pt
+          echo jarvis-pt-1 > app/src/main/assets/model-pt/uuid
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
