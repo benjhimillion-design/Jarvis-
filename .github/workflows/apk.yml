@@ -21,7 +21,7 @@ jobs:
           android {
               namespace = "app.jarvis"
               compileSdk = 35
-              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 17; versionName = "3.3"; ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
+              defaultConfig { applicationId = "app.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 18; versionName = "3.4"; ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -178,6 +178,18 @@ jobs:
                       addView(legenda, LinearLayout.LayoutParams(-1, 0, 1f))
                       addView(falar); addView(vivo)
                       addView(Button(this@MainActivity).apply {
+                          text = "🎓 Ensinar meu chamado"; setTextColor(teal); setBackgroundColor(0xFF0B2224.toInt())
+                          setOnClickListener {
+                              if (!Escuta.ligada) status.text = "Primeiro ligue o chamado."
+                              else {
+                                  parar(); tts.stop()
+                                  Escuta.tela = { t -> runOnUiThread { status.text = t } }
+                                  Escuta.ensinar = 5
+                                  status.text = "Diga só: Jarvis. Faça uma pausa e repita, 5 vezes."
+                              }
+                          }
+                      })
+                      addView(Button(this@MainActivity).apply {
                           text = "👂 Ligar/desligar chamado"; setTextColor(teal); setBackgroundColor(0xFF0B2224.toInt())
                           setOnClickListener { alternarEscuta() }
                       })
@@ -238,7 +250,7 @@ jobs:
                   }
               }
 
-              override fun onStop() { visivel = false; chamadoPendente = false; Escuta.appAberto = false; super.onStop() }
+              override fun onStop() { Escuta.ensinar = 0; Escuta.tela = null; visivel = false; chamadoPendente = false; Escuta.appAberto = false; super.onStop() }
 
               private fun iniciarAoVivo(k: String) {
                   val instrucao = "Você é o Jarvis, assistente educado como um mordomo. Fale português do Brasil, respostas curtas. " +
@@ -749,6 +761,8 @@ jobs:
               companion object {
                   @Volatile var appAberto = false
                   @Volatile var ligada = false
+                  @Volatile var ensinar = 0
+                  @Volatile var tela: ((String) -> Unit)? = null
               }
               private var modelo: Model? = null
 
@@ -789,7 +803,7 @@ jobs:
                   var mic: AudioRecord? = null
                   try {
                       while (ligada) {
-                          if (appAberto) { mic?.release(); mic = null; Thread.sleep(300); continue }
+                          if (appAberto && ensinar == 0) { mic?.release(); mic = null; Thread.sleep(300); continue }
                           if (mic == null) {
                               mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                                   AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
@@ -801,7 +815,18 @@ jobs:
                           val fim = rec.acceptWaveForm(bloco, n)
                           val texto = JSONObject(if (fim) rec.result else rec.partialResult).optString(if (fim) "text" else "partial")
                           if (fim && texto.isNotEmpty()) avisar("Último som entendido: $texto")
-                          if ((chamado.containsMatchIn(texto) || (fim && texto in sozinhas)) && !appAberto) {
+                          val prefs = getSharedPreferences("jarvis", MODE_PRIVATE)
+                      val aprendidas = prefs.getStringSet("chamados", emptySet()) ?: emptySet()
+                      if (ensinar > 0) {
+                          if (fim && texto.isNotEmpty() && texto.split(" ").size <= 3) {
+                              prefs.edit().putStringSet("chamados", aprendidas + texto).apply()
+                              ensinar--
+                              tela?.invoke(if (ensinar > 0) "Entendi \"$texto\". Diga Jarvis mais $ensinar vez(es)."
+                                  else "Pronto! Aprendi: " + (aprendidas + texto).joinToString(", "))
+                          }
+                          continue
+                      }
+                      if ((chamado.containsMatchIn(texto) || (fim && (texto in sozinhas || texto in aprendidas))) && !appAberto) {
                               mic.release(); mic = null
                               appAberto = true
                               startActivity(Intent(this, Chamado::class.java).putExtra("chamado", true)
